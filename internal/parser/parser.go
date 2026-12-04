@@ -42,6 +42,13 @@ func splitFunc(data []byte, atEOF bool) (advance int, token []byte, err error) {
 		}
 	}
 
+	if start == advance {
+		// Only blank lines were consumed. This happens at the end of input when the LF
+		// of a CRLF sequence arrives separately from its CR: there is no event to return,
+		// and returning an empty token would make the parser stop before reporting io.EOF.
+		return advance, nil, nil
+	}
+
 	token = data[start:advance]
 
 	return advance, token, nil

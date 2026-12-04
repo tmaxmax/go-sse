@@ -519,6 +519,31 @@ func TestConnection_discardsIncompleteFinalEvent(t *testing.T) {
 	tests.Equal(t, len(got), 0, "incomplete event dispatched")
 }
 
+func TestConnection_separateFinalLF(t *testing.T) {
+	c := &sse.Client{
+		HTTPClient: &http.Client{
+			Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				// The final LF of the last CRLF arrives in its own read.
+				body := io.MultiReader(strings.NewReader("data: hello\r\n\r"), strings.NewReader("\n"))
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Request: r}, nil
+			}),
+		},
+		ResponseValidator: sse.NoopValidator,
+		Backoff: sse.Backoff{
+			MaxRetries: -1,
+		},
+	}
+	conn := c.NewConnection(req(t, "", "", nil))
+	var got []sse.Event
+
+	conn.SubscribeMessages(func(e sse.Event) {
+		got = append(got, e)
+	})
+
+	tests.ErrorIs(t, conn.Connect(), io.EOF, "unexpected Connect error")
+	tests.Equal(t, len(got), 1, "event not dispatched")
+}
+
 func TestConnection_Unsubscriptions(t *testing.T) {
 	evs := make(chan string)
 
