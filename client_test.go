@@ -165,6 +165,35 @@ func TestConnection_Connect_retry(t *testing.T) {
 	}
 }
 
+func TestConnection_Connect_retryWithoutJitter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		testErr := errors.New("done")
+		var durations []time.Duration
+		c := &sse.Client{
+			HTTPClient: &http.Client{
+				Transport: roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
+					return nil, testErr
+				}),
+			},
+			OnRetry: func(_ error, duration time.Duration) {
+				durations = append(durations, duration)
+			},
+			Backoff: sse.Backoff{
+				InitialInterval: time.Millisecond,
+				Multiplier:      1,
+				Jitter:          -1,
+				MaxRetries:      3,
+			},
+		}
+		r := reqCtx(t, t.Context(), "", "", http.NoBody)
+		err := c.NewConnection(r).Connect()
+
+		tests.ErrorIs(t, err, testErr, "invalid error received from Connect")
+		want := []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+		tests.DeepEqual(t, durations, want, "Jitter -1 must disable randomization")
+	})
+}
+
 func TestConnection_Connect_noRetryCtxErr(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ticker := time.NewTicker(time.Millisecond)
