@@ -165,6 +165,85 @@ func TestConnection_Connect_retry(t *testing.T) {
 	}
 }
 
+func TestConnection_Connect_retryWithoutJitter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		testErr := errors.New("done")
+		var durations []time.Duration
+		c := &sse.Client{
+			HTTPClient: &http.Client{
+				Transport: roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
+					return nil, testErr
+				}),
+			},
+			OnRetry: func(_ error, duration time.Duration) {
+				durations = append(durations, duration)
+			},
+			Backoff: sse.Backoff{
+				InitialInterval: time.Millisecond,
+				Multiplier:      1,
+				Jitter:          -1,
+				MaxRetries:      3,
+			},
+		}
+		r := reqCtx(t, t.Context(), "", "", http.NoBody)
+		err := c.NewConnection(r).Connect()
+
+		tests.ErrorIs(t, err, testErr, "invalid error received from Connect")
+		want := []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+		tests.DeepEqual(t, durations, want, "Jitter -1 must disable randomization")
+	})
+}
+
+func retryDurations(t *testing.T, backoff sse.Backoff) []time.Duration {
+	t.Helper()
+	var durations []time.Duration
+	c := &sse.Client{
+		HTTPClient: &http.Client{
+			Transport: roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
+				return nil, errors.New("done")
+			}),
+		},
+		OnRetry: func(_ error, duration time.Duration) {
+			durations = append(durations, duration)
+		},
+		Backoff: backoff,
+	}
+	_ = c.NewConnection(reqCtx(t, t.Context(), "", "", http.NoBody)).Connect()
+	return durations
+}
+
+func TestConnection_Connect_retryWithoutJitterGrows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		durations := retryDurations(t, sse.Backoff{
+			InitialInterval: time.Millisecond,
+			Multiplier:      2,
+			Jitter:          -1,
+			MaxRetries:      3,
+		})
+		want := []time.Duration{time.Millisecond, 2 * time.Millisecond, 4 * time.Millisecond}
+		tests.DeepEqual(t, durations, want, "Jitter -1 must keep the exact growth")
+	})
+}
+
+func TestConnection_Connect_retryInvalidJitterUsesDefault(t *testing.T) {
+	for _, jitter := range []float64{0, -0.5, 1, 2} {
+		synctest.Test(t, func(t *testing.T) {
+			durations := retryDurations(t, sse.Backoff{
+				InitialInterval: time.Millisecond,
+				Multiplier:      1,
+				Jitter:          jitter,
+				MaxRetries:      5,
+			})
+			randomized := false
+			for _, d := range durations {
+				tests.Expect(t, d >= time.Millisecond/2 && d <= 3*time.Millisecond/2, "jitter %v: %v is outside the default jitter range", jitter, d)
+				randomized = randomized || d != time.Millisecond
+			}
+			tests.Expect(t, randomized, "jitter %v was not replaced by the default", jitter)
+		})
+	}
+}
+
 func TestConnection_Connect_noRetryCtxErr(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ticker := time.NewTicker(time.Millisecond)
