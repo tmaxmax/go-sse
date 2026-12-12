@@ -169,7 +169,7 @@ func (c *Connection) read(r io.Reader, setRetry func(time.Duration)) error {
 	}
 
 	var readErr error
-	read(pf, c.lastEventID, func(r int64) { setRetry(time.Duration(r) * time.Millisecond) }, false)(func(e Event, err error) bool {
+	read(pf, c.lastEventID, setRetry, false)(func(e Event, err error) bool {
 		if err != nil {
 			readErr = err
 			return false

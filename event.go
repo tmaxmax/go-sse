@@ -2,8 +2,10 @@ package sse
 
 import (
 	"io"
+	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tmaxmax/go-sse/internal/parser"
 )
@@ -67,7 +69,7 @@ func Read(r io.Reader, cfg *ReadConfig) func(func(Event, error) bool) {
 	return read(pf, "", nil, true)
 }
 
-func read(pf func() *parser.Parser, lastEventID string, onRetry func(int64), ignoreEOF bool) func(func(Event, error) bool) {
+func read(pf func() *parser.Parser, lastEventID string, onRetry func(time.Duration), ignoreEOF bool) func(func(Event, error) bool) {
 	return func(yield func(Event, error) bool) {
 		p := pf()
 
@@ -98,12 +100,14 @@ func read(pf func() *parser.Parser, lastEventID string, onRetry func(int64), ign
 				lastEventID = f.Value
 				dirty = true
 			case parser.FieldNameRetry:
-				n, err := strconv.ParseInt(f.Value, 10, 64)
-				if err != nil {
+				// The retry field accepts ASCII digits only. Ignore intervals
+				// that cannot be represented as a duration in milliseconds.
+				ms, err := strconv.ParseUint(f.Value, 10, 64)
+				if err != nil || ms > uint64(math.MaxInt64/time.Millisecond) {
 					break
 				}
-				if n >= 0 && onRetry != nil {
-					onRetry(n)
+				if onRetry != nil {
+					onRetry(time.Duration(ms) * time.Millisecond)
 					dirty = true
 				}
 			default:
