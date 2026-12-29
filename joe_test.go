@@ -372,3 +372,52 @@ func TestJoe_ClientContextCloseOnError(t *testing.T) {
 	// to be sent successfully.
 	tests.Equal(t, <-errch, nil, "unexpected subscribe error")
 }
+
+type blockingClient struct {
+	started, release chan struct{}
+}
+
+func (c *blockingClient) Send(*sse.Message) error {
+	close(c.started)
+	<-c.release
+	return nil
+}
+
+func (c *blockingClient) Flush() error { return nil }
+
+// sendOnSubscribe sends one message to every new subscriber.
+type sendOnSubscribe struct{}
+
+func (sendOnSubscribe) Put(m *sse.Message, _ []string) (*sse.Message, error) { return m, nil }
+
+func (sendOnSubscribe) Replay(sub sse.Subscription) error { return sub.Client.Send(&sse.Message{}) }
+
+func TestJoe_SubscribeWaitsForSendOnShutdown(t *testing.T) {
+	t.Parallel()
+
+	j := &sse.Joe{Replayer: sendOnSubscribe{}}
+	client := &blockingClient{started: make(chan struct{}), release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		_ = j.Subscribe(ctx, sse.Subscription{Client: client, Topics: []string{sse.DefaultTopic}})
+	}()
+	<-client.started
+
+	expired, expire := context.WithCancel(context.Background())
+	expire()
+	_ = j.Shutdown(expired) // Joe is still sending, so don't wait for it.
+	cancel()
+
+	select {
+	case <-returned:
+		t.Error("Subscribe returned while Joe was still using the client")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(client.release)
+	<-returned
+}
