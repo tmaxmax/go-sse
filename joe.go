@@ -139,8 +139,10 @@ func (j *Joe) Subscribe(ctx context.Context, sub Subscription) error {
 	case <-ctx.Done():
 	}
 
+	// Wait for closed and not for done: on shutdown Joe may still be sending
+	// to this client, which must not be used after Subscribe returns.
 	select {
-	case <-j.done:
+	case <-j.closed:
 		return ErrProviderClosed
 	case j.unsubscription <- done:
 		// NOTE(tmaxmax): should we return ctx.Err() instead?
