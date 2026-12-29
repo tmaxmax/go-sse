@@ -247,9 +247,11 @@ func (c *Connection) doConnect(ctx context.Context, setRetry func(time.Duration)
 		return false, &ConnectionError{Req: c.request, Reason: "response validation failed", Err: err}
 	}
 
-	setRetry(0)
-
-	err = c.read(res.Body, setRetry)
+	// Retry time starts at disconnection, not while the stream is healthy.
+	// Keep the last retry interval sent by the server.
+	var retry time.Duration
+	err = c.read(res.Body, func(d time.Duration) { retry = d })
+	setRetry(retry)
 	if errors.Is(err, ctx.Err()) {
 		return false, err
 	}
