@@ -681,3 +681,39 @@ func TestConnection_reconnect(t *testing.T) {
 	tests.Equal(t, err, ctx.Err(), "expected context error")
 	tests.DeepEqual(t, lastEventIDs, []string{"", "1", "2"}, "incorrect last event IDs")
 }
+
+func TestConnectionRetryBudgetAfterActiveStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		offline := errors.New("offline")
+		c := &sse.Client{
+			Backoff: sse.Backoff{
+				InitialInterval: time.Second,
+				MaxElapsedTime:  3 * time.Second,
+				Jitter:          0.1,
+			},
+			HTTPClient: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				attempts++
+				if attempts > 1 {
+					// Spending the whole budget on a failed attempt must stop retries.
+					time.Sleep(4 * time.Second)
+					return nil, offline
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader("data: hello\n\n")),
+				}, nil
+			})},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		conn := c.NewConnection(reqCtx(t, ctx, "", "", http.NoBody))
+		conn.SubscribeToAll(func(sse.Event) {
+			time.Sleep(4 * time.Second)
+		})
+		err := conn.Connect()
+		tests.Equal(t, attempts, 2, "active stream consumed retry budget")
+		tests.ErrorIs(t, err, offline, "expected failure from the reconnect attempt")
+	})
+}
